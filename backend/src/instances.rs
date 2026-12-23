@@ -217,7 +217,7 @@ pub async fn create_instance_handler(
                     if let Ok(conn) = state.db.lock() {
                         let _ = save_lab_settings(&conn, &live_settings);
                     }
-                    let desc = format!("Drupal Lab ({}) — {}", p.plan.composer_package, auth.user.email);
+                    let desc = format!("Drupal Lab ({}) - {}", p.plan.composer_package, auth.user.email);
                     match client
                         .create_compose_service(&live_settings, &slug, &desc, &compose, &url)
                         .await
@@ -314,7 +314,7 @@ pub async fn instance_action_handler(
                 if let Ok(conn) = state.db.lock() {
                     let _ = save_lab_settings(&conn, &settings);
                 }
-                let desc = format!("Drupal Lab ({}) — {}", inst.plan.composer_package, inst.owner_email);
+                let desc = format!("Drupal Lab ({}) - {}", inst.plan.composer_package, inst.owner_email);
                 match client
                     .create_compose_service(&settings, &inst.slug, &desc, &inst.compose, &inst.url)
                     .await

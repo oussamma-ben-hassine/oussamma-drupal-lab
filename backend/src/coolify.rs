@@ -195,10 +195,22 @@ impl CoolifyClient {
         if settings.coolify_server_uuid.trim().is_empty() || settings.coolify_project_uuid.trim().is_empty() {
             return Err("Serveur ou projet Coolify cible manquant.".to_string());
         }
+        let safe_desc: String = description
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric()
+                    || matches!(c, ' ' | '-' | '_' | '.' | ',' | '!' | '?' | '(' | ')' | '\'' | '"' | '+' | '=' | '*' | '/' | '@' | '&')
+                {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
         let encoded = STANDARD.encode(compose_yaml.as_bytes());
         let mut body = json!({
             "name": name,
-            "description": description,
+            "description": safe_desc,
             "project_uuid": settings.coolify_project_uuid.trim(),
             "environment_name": if settings.coolify_environment_name.trim().is_empty() { "production" } else { settings.coolify_environment_name.trim() },
             "server_uuid": settings.coolify_server_uuid.trim(),
