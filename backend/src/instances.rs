@@ -99,6 +99,10 @@ pub struct CreateInstancePayload {
     pub deploy_now: bool,
     #[serde(default)]
     pub notes: String,
+    #[serde(default)]
+    pub admin_user: Option<String>,
+    #[serde(default)]
+    pub admin_password: Option<String>,
 }
 fn default_true() -> bool {
     true
@@ -114,7 +118,7 @@ pub async fn create_instance_handler(
         return Err(api_error(StatusCode::BAD_REQUEST, "Le nom de l'instance est requis."));
     }
 
-    let (_settings, meta, slug, url, admin_pass, db_pass, expires_at, install_script, compose, plan_json) = {
+    let (_settings, meta, slug, url, admin_user, admin_pass, db_pass, expires_at, install_script, compose, plan_json) = {
         let conn = state.db.lock().map_err(db_err)?;
         let settings = load_lab_settings(&conn);
         if !auth.user.is_superadmin && !settings.members_can_create {
@@ -156,7 +160,20 @@ pub async fn create_instance_handler(
             settings.base_domain.trim()
         };
         let url = format!("https://{slug}.{domain}");
-        let admin_pass = random_alnum(14);
+        let admin_user = p
+            .admin_user
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("admin")
+            .to_string();
+        let admin_pass = p
+            .admin_password
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| random_alnum(14));
         let db_pass = random_alnum(20);
         let ttl = p
             .ttl_hours
@@ -168,10 +185,10 @@ pub async fn create_instance_handler(
             Some((Utc::now() + Duration::hours(ttl)).to_rfc3339())
         };
 
-        let script = build_install_script(&p.plan, "admin", &admin_pass, &db_pass, &url);
+        let script = build_install_script(&p.plan, &admin_user, &admin_pass, &db_pass, &url);
         let compose = build_docker_compose(&p.plan, &meta, &script, &db_pass);
         let plan_json = serde_json::to_string(&p.plan).unwrap_or_else(|_| "{}".to_string());
-        (settings, meta, slug, url, admin_pass, db_pass, expires_at, script, compose, plan_json)
+        (settings, meta, slug, url, admin_user, admin_pass, db_pass, expires_at, script, compose, plan_json)
     };
     let _ = meta;
 
@@ -182,7 +199,7 @@ pub async fn create_instance_handler(
         conn.execute(
             "INSERT INTO instances (owner_id, name, slug, url, status, coolify_service_uuid, plan_json,
                 install_script, compose, admin_user, admin_password, db_password, expires_at, notes, last_error, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, '', ?6, ?7, ?8, 'admin', ?9, ?10, ?11, ?12, '', ?13, ?13)",
+             VALUES (?1, ?2, ?3, ?4, ?5, '', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, '', ?14, ?14)",
             params![
                 auth.user.id,
                 name,
@@ -192,6 +209,7 @@ pub async fn create_instance_handler(
                 plan_json,
                 install_script,
                 compose,
+                admin_user,
                 admin_pass,
                 db_pass,
                 expires_at,
@@ -418,6 +436,118 @@ pub async fn instance_logs_handler(
         .await
         .unwrap_or_else(|e| format!("Impossible de lire les logs ({sub_name}): {e}"));
     Ok(Json(json!({ "logs": logs, "sub_service": sub_name, "live_status": live_status })))
+}
+
+pub async fn instance_progress_handler(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<i64>,
+) -> ApiResult<serde_json::Value> {
+    let inst = load_owned_instance(&state, &auth.user, id)?;
+    if inst.coolify_service_uuid.is_empty() {
+        return Ok(Json(json!({
+            "status": inst.status,
+            "percent": if inst.status == "error" { 0 } else { 5 },
+            "stage": if inst.status == "error" { "Erreur de déploiement" } else { "Brouillon (non déployé)" },
+            "ready": false,
+            "logs_tail": ""
+        })));
+    }
+
+    let Ok((client, _)) = CoolifyClient::from_state(&state) else {
+        return Ok(Json(json!({
+            "status": inst.status,
+            "percent": 10,
+            "stage": "Coolify non joignable",
+            "ready": false,
+            "logs_tail": ""
+        })));
+    };
+
+    let svc = match client.get_service(&inst.coolify_service_uuid).await {
+        Ok(s) => s,
+        Err(e) => {
+            return Ok(Json(json!({
+                "status": inst.status,
+                "percent": 15,
+                "stage": format!("Création de la stack Coolify... ({e})"),
+                "ready": false,
+                "logs_tail": ""
+            })));
+        }
+    };
+
+    let (sub_name, live_status) = extract_drupal_subservice(&svc);
+    let logs = client
+        .get_logs(&inst.coolify_service_uuid, &sub_name, 100)
+        .await
+        .unwrap_or_default();
+
+    let (mut percent, mut stage, mut ready) = (20_u8, "Démarrage du conteneur Docker...".to_string(), false);
+
+    if logs.contains("Création du projet Composer") {
+        percent = 30;
+        stage = "Téléchargement de Drupal via Composer...".to_string();
+    }
+    if logs.contains("Installation de Drush") {
+        percent = 50;
+        stage = "Installation de Drush...".to_string();
+    }
+    if logs.contains("Installation des paquets Composer") || logs.contains("En attente de MariaDB") || logs.contains("En attente de PostgreSQL") || logs.contains("Mode SQLite") {
+        percent = 65;
+        stage = "Préparation base de données & paquets...".to_string();
+    }
+    if logs.contains("Installation du site Drupal") {
+        percent = 80;
+        stage = "Initialisation Drupal & compte administrateur...".to_string();
+    }
+    if logs.contains("Activation des modules") || logs.contains("Application recipe") {
+        percent = 92;
+        stage = "Activation des modules & recipes...".to_string();
+    }
+    if logs.contains("Installation terminée !") || logs.contains("apache2") && logs.contains("resuming normal operations") {
+        percent = 100;
+        stage = "Instance Drupal prête !".to_string();
+        ready = true;
+    }
+
+    let next_status = if ready || (live_status.contains("running") && logs.contains("apache2")) {
+        ready = true;
+        percent = 100;
+        stage = "Instance Drupal prête !".to_string();
+        "running"
+    } else if live_status.contains("exited") && !logs.is_empty() && !ready {
+        "error"
+    } else {
+        "deploying"
+    };
+
+    if next_status != inst.status {
+        if let Ok(conn) = state.db.lock() {
+            let _ = conn.execute(
+                "UPDATE instances SET status = ?1, updated_at = ?2 WHERE id = ?3",
+                params![next_status, Utc::now().to_rfc3339(), id],
+            );
+        }
+    }
+
+    let tail: String = logs
+        .lines()
+        .rev()
+        .take(12)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    Ok(Json(json!({
+        "status": next_status,
+        "percent": percent,
+        "stage": stage,
+        "ready": ready,
+        "logs_tail": tail,
+    })))
 }
 
 #[derive(Debug, Deserialize)]

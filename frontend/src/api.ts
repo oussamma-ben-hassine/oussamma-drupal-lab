@@ -8,6 +8,7 @@ import type {
   EcosystemStatus,
   InstallPlan,
   Instance,
+  InstanceProgress,
   LabSettings,
   ResolvedPlanResponse,
   SuggestedCommand,
@@ -100,18 +101,21 @@ export const api = {
     ttl_hours?: number;
     deploy_now?: boolean;
     notes?: string;
+    admin_user?: string;
+    admin_password?: string;
   }) => req<Instance>('/instances', { method: 'POST', body: JSON.stringify(payload) }),
   getInstance: (id: number) => req<{ instance: Instance; commands: CommandRun[] }>(`/instances/${id}`),
   updateInstance: (id: number, payload: { notes?: string; extend_hours?: number }) =>
     req<Instance>(`/instances/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteInstance: (id: number) => req(`/instances/${id}`, { method: 'DELETE' }),
   instanceAction: (id: number, action: 'deploy' | 'start' | 'stop' | 'restart' | 'sync') =>
-    req<Instance>(`/instances/${id}/action`, {
+    req<Instance>(`/instances/{id}/action`.replace('{id}', String(id)), {
       method: 'POST',
       body: JSON.stringify({ action }),
     }),
   instanceLogs: (id: number) =>
     req<{ logs: string; sub_service: string; live_status: string }>(`/instances/${id}/logs`),
+  instanceProgress: (id: number) => req<InstanceProgress>(`/instances/${id}/progress`),
   execCommand: (id: number, command: string) =>
     req<CommandRun>(`/instances/${id}/exec`, {
       method: 'POST',

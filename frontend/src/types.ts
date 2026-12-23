@@ -136,6 +136,14 @@ export interface Instance {
   updated_at: string;
 }
 
+export interface InstanceProgress {
+  status: string;
+  percent: number;
+  stage: string;
+  ready: boolean;
+  logs_tail: string;
+}
+
 export interface CommandRun {
   id: number;
   instance_id: number;

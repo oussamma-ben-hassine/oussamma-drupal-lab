@@ -182,6 +182,7 @@ async fn main() {
         )
         .route("/instances/{id}/action", post(instances::instance_action_handler))
         .route("/instances/{id}/logs", get(instances::instance_logs_handler))
+        .route("/instances/{id}/progress", get(instances::instance_progress_handler))
         .route("/instances/{id}/exec", post(instances::run_command_handler))
         .route(
             "/instances/{id}/commands/{run_id}",

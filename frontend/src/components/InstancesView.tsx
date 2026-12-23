@@ -15,7 +15,15 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
-import type { AiStatus, CatalogResponse, CommandRun, InstallPlan, Instance, User } from '../types';
+import type {
+  AiStatus,
+  CatalogResponse,
+  CommandRun,
+  InstallPlan,
+  Instance,
+  InstanceProgress,
+  User,
+} from '../types';
 
 interface Props {
   user: User;
@@ -75,12 +83,15 @@ export const InstancesView: React.FC<Props> = ({
   const [phpVersion, setPhpVersion] = useState('8.4');
   const [database, setDatabase] = useState('mariadb');
   const [ttlHours, setTtlHours] = useState(48);
+  const [adminUser, setAdminUser] = useState('admin');
+  const [adminPassword, setAdminPassword] = useState('');
   const [deployNow, setDeployNow] = useState(true);
 
   const [plan, setPlan] = useState<InstallPlan>(EMPTY_PLAN);
   const [previewCompose, setPreviewCompose] = useState('');
   const [resolving, setResolving] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [progressMap, setProgressMap] = useState<Record<number, InstanceProgress>>({});
 
   // Drawer state
   const [selected, setSelected] = useState<Instance | null>(null);
@@ -92,6 +103,40 @@ export const InstancesView: React.FC<Props> = ({
   const [runningCmd, setRunningCmd] = useState(false);
   const [notesDraft, setNotesDraft] = useState('');
   const [busyId, setBusyId] = useState<number | null>(null);
+
+  useEffect(() => {
+    const deployingIds = instances
+      .filter((i) => i.status === 'deploying' && i.coolify_service_uuid)
+      .map((i) => i.id);
+    if (deployingIds.length === 0) return;
+
+    let cancelled = false;
+    const poll = async () => {
+      let anyReady = false;
+      for (const id of deployingIds) {
+        try {
+          const p = await api.instanceProgress(id);
+          if (cancelled) return;
+          setProgressMap((prev) => ({ ...prev, [id]: p }));
+          if (p.ready || p.status !== 'deploying') {
+            anyReady = true;
+          }
+        } catch {
+          // ignore transient poll error
+        }
+      }
+      if (anyReady && !cancelled) {
+        await onReload();
+      }
+    };
+
+    poll();
+    const timer = window.setInterval(poll, 4000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [instances, onReload]);
 
   useEffect(() => {
     if (!prefill) return;
@@ -158,10 +203,13 @@ export const InstancesView: React.FC<Props> = ({
         plan: finalPlan,
         ttl_hours: ttlHours,
         deploy_now: deployNow,
+        admin_user: adminUser.trim() || undefined,
+        admin_password: adminPassword.trim() || undefined,
       });
       setShowCreate(false);
       setName('');
       setPrompt('');
+      setAdminPassword('');
       setPlan(EMPTY_PLAN);
       setPreviewCompose('');
       await onReload();
@@ -427,6 +475,26 @@ export const InstancesView: React.FC<Props> = ({
                 onChange={(e) => setTtlHours(Number(e.target.value))}
               />
             </label>
+
+            <label className="field">
+              Login admin Drupal
+              <input
+                type="text"
+                placeholder="admin"
+                value={adminUser}
+                onChange={(e) => setAdminUser(e.target.value)}
+              />
+            </label>
+
+            <label className="field">
+              Mot de passe admin (auto si vide)
+              <input
+                type="text"
+                placeholder="Généré automatiquement si vide"
+                value={adminPassword}
+                onChange={(e) => setAdminPassword(e.target.value)}
+              />
+            </label>
           </div>
 
           {plan.explanation && (
@@ -516,6 +584,36 @@ export const InstancesView: React.FC<Props> = ({
                 </a>
               </div>
 
+              {inst.status === 'deploying' && (
+                <div className="card-elevated stack" style={{ gap: '0.45rem', padding: '0.75rem' }}>
+                  <div className="row" style={{ justifyContent: 'space-between', fontSize: '0.8rem' }}>
+                    <span className="row">
+                      <Loader2 size={13} className="spin" />
+                      <strong>{progressMap[inst.id]?.stage || 'Initialisation du conteneur Docker…'}</strong>
+                    </span>
+                    <span className="mono badge badge-accent">
+                      {progressMap[inst.id]?.percent ?? 15}%
+                    </span>
+                  </div>
+                  <div className="progress-track">
+                    <div
+                      className="progress-fill"
+                      style={{ width: `${progressMap[inst.id]?.percent ?? 15}%` }}
+                    />
+                  </div>
+                  {progressMap[inst.id]?.logs_tail && (
+                    <details>
+                      <summary className="muted" style={{ cursor: 'pointer', fontSize: '0.75rem' }}>
+                        Voir la progression en direct
+                      </summary>
+                      <pre className="code-box" style={{ marginTop: '0.4rem', maxHeight: 160 }}>
+                        {progressMap[inst.id].logs_tail}
+                      </pre>
+                    </details>
+                  )}
+                </div>
+              )}
+
               {inst.last_error && (
                 <div className="badge badge-err" style={{ borderRadius: 8, padding: '0.45rem 0.65rem' }}>
                   {inst.last_error}
@@ -523,9 +621,18 @@ export const InstancesView: React.FC<Props> = ({
               )}
 
               <div className="row" style={{ justifyContent: 'space-between', fontSize: '0.78rem' }}>
-                <span className="muted">
+                <span className="row muted">
                   Admin: <code className="mono">{inst.admin_user}</code> /{' '}
                   <code className="mono">{inst.admin_password}</code>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ padding: '0.15rem 0.4rem' }}
+                    onClick={() => copy(`${inst.admin_user} / ${inst.admin_password}`)}
+                    title="Copier les identifiants admin"
+                  >
+                    <Copy size={11} />
+                  </button>
                 </span>
                 {inst.expires_at && (
                   <span className="muted row">
@@ -622,10 +729,38 @@ export const InstancesView: React.FC<Props> = ({
 
             {drawerTab === 'info' && (
               <div className="stack">
+                {(progressMap[selected.id]?.status === 'deploying' ||
+                  (selected.status === 'deploying' && !progressMap[selected.id]?.ready)) && (
+                  <div className="card-elevated stack" style={{ gap: '0.5rem' }}>
+                    <div className="row" style={{ justifyContent: 'space-between', fontSize: '0.84rem' }}>
+                      <span className="row">
+                        <Loader2 size={14} className="spin" />
+                        <strong>
+                          {progressMap[selected.id]?.stage || 'Déploiement & installation Drupal en cours…'}
+                        </strong>
+                      </span>
+                      <span className="mono badge badge-accent">
+                        {progressMap[selected.id]?.percent ?? 15}%
+                      </span>
+                    </div>
+                    <div className="progress-track">
+                      <div
+                        className="progress-fill"
+                        style={{ width: `${progressMap[selected.id]?.percent ?? 15}%` }}
+                      />
+                    </div>
+                    {progressMap[selected.id]?.logs_tail && (
+                      <pre className="code-box" style={{ maxHeight: 170 }}>
+                        {progressMap[selected.id].logs_tail}
+                      </pre>
+                    )}
+                  </div>
+                )}
+
                 <div className="card-elevated stack">
                   <div className="row" style={{ justifyContent: 'space-between' }}>
                     <span>Statut</span>
-                    {statusBadge(selected.status)}
+                    {statusBadge(progressMap[selected.id]?.status || selected.status)}
                   </div>
                   <div className="row" style={{ justifyContent: 'space-between' }}>
                     <span>Identifiants Admin Drupal</span>
