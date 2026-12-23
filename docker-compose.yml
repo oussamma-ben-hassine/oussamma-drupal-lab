@@ -1,0 +1,32 @@
+services:
+  oussamma-drupal-lab:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    expose:
+      - "8096"
+    environment:
+      - PORT=8096
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-https://lab.oussamma.tn}
+      - OUSSAMMA_BASE_URL=${OUSSAMMA_BASE_URL:-https://oussamma.tn}
+      - JWT_SECRET=${JWT_SECRET:-change-me-lab-oussamma-jwt-secret-key-min-32-chars}
+      - DATABASE_PATH=/app/data/lab.db
+      - FRONTEND_DIST=/app/frontend_dist
+      - OUSSAMMA_SSO_CLIENT_ID=${OUSSAMMA_SSO_CLIENT_ID:-}
+      - OUSSAMMA_SSO_CLIENT_SECRET=${OUSSAMMA_SSO_CLIENT_SECRET:-}
+      - COOLIFY_URL=${COOLIFY_URL:-https://coolify.oussamma.tn}
+      - LAB_BASE_DOMAIN=${LAB_BASE_DOMAIN:-lab.oussamma.tn}
+      - SUPERADMIN_EMAIL=${SUPERADMIN_EMAIL:-oussama@oussamma.tn}
+      - ALLOW_DEV_SANDBOX=${ALLOW_DEV_SANDBOX:-false}
+    volumes:
+      - lab_data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8096/api/health"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  lab_data:

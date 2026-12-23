@@ -1,0 +1,27 @@
+[package]
+name = "oussamma_drupal_lab"
+version = "0.1.0"
+edition = "2021"
+authors = ["Oussama Ben Hassine <oussama@oussamma.tn>"]
+description = "lab.oussamma.tn — Drupal Lab : environnements Drupal Docker à la demande via Coolify + veille assistée par IA"
+
+[dependencies]
+axum = { version = "0.8", features = ["macros"] }
+tokio = { version = "1", features = ["full"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["fs", "cors", "trace", "compression-gzip"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+rand_core = { version = "0.6", features = ["std", "getrandom"] }
+jsonwebtoken = "9"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+chrono = { version = "0.4", features = ["serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+urlencoding = "2.1"
+dotenvy = "0.15"
+sha2 = "0.10"
+base64 = "0.22"
+aes-gcm = "0.10"
+regex = "1"
