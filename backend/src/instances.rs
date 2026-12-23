@@ -14,7 +14,7 @@ use crate::{
     coolify::{extract_drupal_subservice, CoolifyClient},
     db::{
         load_catalog_meta, load_instance, load_instance_db_password, load_lab_settings,
-        row_to_instance, AppState, INSTANCE_COLUMNS,
+        row_to_instance, save_lab_settings, AppState, INSTANCE_COLUMNS,
     },
     models::{CommandRun, InstallPlan, Instance, User},
     planner::{build_docker_compose, build_install_script},
@@ -114,7 +114,7 @@ pub async fn create_instance_handler(
         return Err(api_error(StatusCode::BAD_REQUEST, "Le nom de l'instance est requis."));
     }
 
-    let (settings, meta, slug, url, admin_pass, db_pass, expires_at, install_script, compose, plan_json) = {
+    let (_settings, meta, slug, url, admin_pass, db_pass, expires_at, install_script, compose, plan_json) = {
         let conn = state.db.lock().map_err(db_err)?;
         let settings = load_lab_settings(&conn);
         if !auth.user.is_superadmin && !settings.members_can_create {
@@ -205,26 +205,38 @@ pub async fn create_instance_handler(
 
     if p.deploy_now {
         match CoolifyClient::from_state(&state) {
-            Ok((client, _)) => {
-                let desc = format!("Drupal Lab ({}) — {}", p.plan.composer_package, auth.user.email);
-                match client
-                    .create_compose_service(&settings, &slug, &desc, &compose, &url)
-                    .await
-                {
-                    Ok(uuid) => {
-                        if let Ok(conn) = state.db.lock() {
-                            let _ = conn.execute(
-                                "UPDATE instances SET coolify_service_uuid = ?1, status = 'deploying', last_error = '', updated_at = ?2 WHERE id = ?3",
-                                params![uuid, Utc::now().to_rfc3339(), inst_id],
-                            );
-                        }
+            Ok((client, mut live_settings)) => {
+                if let Err(e) = client.ensure_targets(&mut live_settings).await {
+                    if let Ok(conn) = state.db.lock() {
+                        let _ = conn.execute(
+                            "UPDATE instances SET status = 'error', last_error = ?1, updated_at = ?2 WHERE id = ?3",
+                            params![e, Utc::now().to_rfc3339(), inst_id],
+                        );
                     }
-                    Err(e) => {
-                        if let Ok(conn) = state.db.lock() {
-                            let _ = conn.execute(
-                                "UPDATE instances SET status = 'error', last_error = ?1, updated_at = ?2 WHERE id = ?3",
-                                params![e, Utc::now().to_rfc3339(), inst_id],
-                            );
+                } else {
+                    if let Ok(conn) = state.db.lock() {
+                        let _ = save_lab_settings(&conn, &live_settings);
+                    }
+                    let desc = format!("Drupal Lab ({}) — {}", p.plan.composer_package, auth.user.email);
+                    match client
+                        .create_compose_service(&live_settings, &slug, &desc, &compose, &url)
+                        .await
+                    {
+                        Ok(uuid) => {
+                            if let Ok(conn) = state.db.lock() {
+                                let _ = conn.execute(
+                                    "UPDATE instances SET coolify_service_uuid = ?1, status = 'deploying', last_error = '', updated_at = ?2 WHERE id = ?3",
+                                    params![uuid, Utc::now().to_rfc3339(), inst_id],
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            if let Ok(conn) = state.db.lock() {
+                                let _ = conn.execute(
+                                    "UPDATE instances SET status = 'error', last_error = ?1, updated_at = ?2 WHERE id = ?3",
+                                    params![e, Utc::now().to_rfc3339(), inst_id],
+                                );
+                            }
                         }
                     }
                 }
@@ -290,11 +302,18 @@ pub async fn instance_action_handler(
     Json(p): Json<ActionPayload>,
 ) -> ApiResult<Instance> {
     let inst = load_owned_instance(&state, &auth.user, id)?;
-    let (client, settings) = CoolifyClient::from_state(&state)?;
+    let (client, mut settings) = CoolifyClient::from_state(&state)?;
 
     match p.action.as_str() {
         "deploy" => {
             if inst.coolify_service_uuid.is_empty() {
+                client
+                    .ensure_targets(&mut settings)
+                    .await
+                    .map_err(|e| api_error(StatusCode::BAD_GATEWAY, e))?;
+                if let Ok(conn) = state.db.lock() {
+                    let _ = save_lab_settings(&conn, &settings);
+                }
                 let desc = format!("Drupal Lab ({}) — {}", inst.plan.composer_package, inst.owner_email);
                 match client
                     .create_compose_service(&settings, &inst.slug, &desc, &inst.compose, &inst.url)

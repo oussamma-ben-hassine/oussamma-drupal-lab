@@ -135,10 +135,9 @@ export const InstancesView: React.FC<Props> = ({
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) {
-      flash('err', 'Donnez un nom à votre instance.');
-      return;
-    }
+    const effectiveName =
+      name.trim() ||
+      (flavor === 'distribution' ? distSlug || 'drupal-dist' : `drupal-${coreMajor}`);
     setCreating(true);
     try {
       let finalPlan = plan;
@@ -150,12 +149,12 @@ export const InstancesView: React.FC<Props> = ({
           core_major: flavor === 'core' ? coreMajor : undefined,
           php_version: phpVersion,
           database,
-          site_name: name,
+          site_name: effectiveName,
         });
         finalPlan = resolved.plan;
       }
       const created = await api.createInstance({
-        name: name.trim(),
+        name: effectiveName,
         plan: finalPlan,
         ttl_hours: ttlHours,
         deploy_now: deployNow,
@@ -349,11 +348,10 @@ export const InstancesView: React.FC<Props> = ({
 
           <div className="grid-3">
             <label className="field">
-              Nom de l’instance
+              Nom de l’instance (optionnel)
               <input
                 type="text"
-                required
-                placeholder="ex: test-d11-webform"
+                placeholder="ex: test-d11-webform (auto si vide)"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
               />

@@ -176,13 +176,13 @@ export const SettingsView: React.FC<Props> = ({ flash, onReload }) => {
 
         <div className="grid-3">
           <label className="field">
-            Serveur cible (UUID)
+            Serveur cible (auto si vide)
             {servers.length > 0 ? (
               <select
                 value={settings.coolify_server_uuid}
                 onChange={(e) => setSettings({ ...settings, coolify_server_uuid: e.target.value })}
               >
-                <option value="">— Choisir —</option>
+                <option value="">— Automatique (localhost) —</option>
                 {servers.map((s) => (
                   <option key={s.uuid} value={s.uuid}>
                     {s.name} ({s.uuid})
@@ -192,6 +192,7 @@ export const SettingsView: React.FC<Props> = ({ flash, onReload }) => {
             ) : (
               <input
                 type="text"
+                placeholder="Automatique au déploiement"
                 value={settings.coolify_server_uuid}
                 onChange={(e) => setSettings({ ...settings, coolify_server_uuid: e.target.value })}
               />
@@ -199,13 +200,13 @@ export const SettingsView: React.FC<Props> = ({ flash, onReload }) => {
           </label>
 
           <label className="field">
-            Projet cible (UUID)
+            Projet cible (auto : drupal-lab)
             {projects.length > 0 ? (
               <select
                 value={settings.coolify_project_uuid}
                 onChange={(e) => setSettings({ ...settings, coolify_project_uuid: e.target.value })}
               >
-                <option value="">— Choisir —</option>
+                <option value="">— Auto-créer « drupal-lab » —</option>
                 {projects.map((p) => (
                   <option key={p.uuid} value={p.uuid}>
                     {p.name} ({p.uuid})
@@ -215,6 +216,7 @@ export const SettingsView: React.FC<Props> = ({ flash, onReload }) => {
             ) : (
               <input
                 type="text"
+                placeholder="Auto-création projet drupal-lab"
                 value={settings.coolify_project_uuid}
                 onChange={(e) => setSettings({ ...settings, coolify_project_uuid: e.target.value })}
               />

@@ -118,6 +118,72 @@ impl CoolifyClient {
         self.get_json("/projects").await
     }
 
+    /// Auto-selects the first Coolify server and finds or creates the `drupal-lab` project
+    /// whenever `coolify_server_uuid` or `coolify_project_uuid` is empty.
+    pub async fn ensure_targets(&self, settings: &mut LabSettings) -> Result<bool, String> {
+        let mut changed = false;
+
+        if settings.coolify_server_uuid.trim().is_empty() {
+            let servers = self.list_servers().await?;
+            let picked = servers
+                .as_array()
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|s| s["name"].as_str() == Some("localhost"))
+                        .or_else(|| arr.first())
+                })
+                .and_then(|s| s["uuid"].as_str())
+                .unwrap_or("")
+                .to_string();
+            if picked.is_empty() {
+                return Err("Aucun serveur trouvé dans Coolify.".to_string());
+            }
+            settings.coolify_server_uuid = picked;
+            changed = true;
+        }
+
+        if settings.coolify_project_uuid.trim().is_empty() {
+            let projects = self.list_projects().await?;
+            let existing = projects
+                .as_array()
+                .and_then(|arr| {
+                    arr.iter().find(|p| {
+                        p["name"]
+                            .as_str()
+                            .map(|n| n.eq_ignore_ascii_case("drupal-lab"))
+                            .unwrap_or(false)
+                    })
+                })
+                .and_then(|p| p["uuid"].as_str())
+                .map(ToOwned::to_owned);
+
+            let project_uuid = if let Some(uuid) = existing {
+                uuid
+            } else {
+                let created = self
+                    .post_json(
+                        "/projects",
+                        &json!({
+                            "name": "drupal-lab",
+                            "description": "Sandboxes Drupal Lab (auto)"
+                        }),
+                    )
+                    .await?;
+                created["uuid"]
+                    .as_str()
+                    .map(ToOwned::to_owned)
+                    .ok_or_else(|| format!("Impossible de créer le projet drupal-lab sur Coolify: {created}"))?
+            };
+            settings.coolify_project_uuid = project_uuid;
+            if settings.coolify_environment_name.trim().is_empty() {
+                settings.coolify_environment_name = "production".to_string();
+            }
+            changed = true;
+        }
+
+        Ok(changed)
+    }
+
     pub async fn create_compose_service(
         &self,
         settings: &LabSettings,
@@ -127,7 +193,7 @@ impl CoolifyClient {
         public_url: &str,
     ) -> Result<String, String> {
         if settings.coolify_server_uuid.trim().is_empty() || settings.coolify_project_uuid.trim().is_empty() {
-            return Err("Serveur ou projet Coolify cible non sélectionné dans Configuration.".to_string());
+            return Err("Serveur ou projet Coolify cible manquant.".to_string());
         }
         let encoded = STANDARD.encode(compose_yaml.as_bytes());
         let mut body = json!({
@@ -356,60 +422,77 @@ pub async fn update_settings_handler(
     _admin: SuperAdmin,
     Json(p): Json<UpdateSettingsPayload>,
 ) -> ApiResult<PublicLabSettings> {
-    let conn = state.db.lock().map_err(db_err)?;
-    let mut s = load_lab_settings(&conn);
-    if let Some(v) = p.coolify_url {
-        s.coolify_url = v.trim().trim_end_matches('/').to_string();
-    }
-    if let Some(tok) = p.coolify_api_token {
-        let trimmed = tok.trim();
-        if !trimmed.is_empty() {
-            s.coolify_token_enc = crypto::encrypt(&state.jwt_secret, trimmed);
+    let s = {
+        let conn = state.db.lock().map_err(db_err)?;
+        let mut s = load_lab_settings(&conn);
+        if let Some(v) = p.coolify_url {
+            s.coolify_url = v.trim().trim_end_matches('/').to_string();
+        }
+        if let Some(tok) = p.coolify_api_token {
+            let trimmed = tok.trim();
+            if !trimmed.is_empty() {
+                s.coolify_token_enc = crypto::encrypt(&state.jwt_secret, trimmed);
+            }
+        }
+        if let Some(v) = p.coolify_server_uuid {
+            s.coolify_server_uuid = v.trim().to_string();
+        }
+        if let Some(v) = p.coolify_project_uuid {
+            s.coolify_project_uuid = v.trim().to_string();
+        }
+        if let Some(v) = p.coolify_environment_name {
+            s.coolify_environment_name = v.trim().to_string();
+        }
+        if let Some(v) = p.coolify_destination_uuid {
+            s.coolify_destination_uuid = v.trim().to_string();
+        }
+        if let Some(v) = p.base_domain {
+            s.base_domain = v.trim().trim_start_matches("*.").to_string();
+        }
+        if let Some(v) = p.default_ttl_hours {
+            s.default_ttl_hours = v.clamp(1, 24 * 60);
+        }
+        if let Some(v) = p.max_ttl_hours {
+            s.max_ttl_hours = v.clamp(1, 24 * 90);
+        }
+        if let Some(v) = p.max_instances_per_user {
+            s.max_instances_per_user = v.clamp(1, 50);
+        }
+        if let Some(v) = p.max_instances_total {
+            s.max_instances_total = v.clamp(1, 100);
+        }
+        if let Some(v) = p.members_can_create {
+            s.members_can_create = v;
+        }
+        if let Some(v) = p.members_can_use_ai {
+            s.members_can_use_ai = v;
+        }
+        if let Some(v) = p.catalog_auto_refresh {
+            s.catalog_auto_refresh = v;
+        }
+        if let Some(v) = p.catalog_refresh_hours {
+            s.catalog_refresh_hours = v.clamp(1, 168);
+        }
+        if let Some(v) = p.catalog_ai_enrich {
+            s.catalog_ai_enrich = v;
+        }
+        save_lab_settings(&conn, &s).map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        s
+    };
+
+    if !s.coolify_token_enc.is_empty()
+        && (s.coolify_server_uuid.trim().is_empty() || s.coolify_project_uuid.trim().is_empty())
+    {
+        if let Ok((client, mut loaded)) = CoolifyClient::from_state(&state) {
+            if let Ok(true) = client.ensure_targets(&mut loaded).await {
+                if let Ok(conn) = state.db.lock() {
+                    let _ = save_lab_settings(&conn, &loaded);
+                }
+                return Ok(Json(PublicLabSettings::from(&loaded)));
+            }
         }
     }
-    if let Some(v) = p.coolify_server_uuid {
-        s.coolify_server_uuid = v.trim().to_string();
-    }
-    if let Some(v) = p.coolify_project_uuid {
-        s.coolify_project_uuid = v.trim().to_string();
-    }
-    if let Some(v) = p.coolify_environment_name {
-        s.coolify_environment_name = v.trim().to_string();
-    }
-    if let Some(v) = p.coolify_destination_uuid {
-        s.coolify_destination_uuid = v.trim().to_string();
-    }
-    if let Some(v) = p.base_domain {
-        s.base_domain = v.trim().trim_start_matches("*.").to_string();
-    }
-    if let Some(v) = p.default_ttl_hours {
-        s.default_ttl_hours = v.clamp(1, 24 * 60);
-    }
-    if let Some(v) = p.max_ttl_hours {
-        s.max_ttl_hours = v.clamp(1, 24 * 90);
-    }
-    if let Some(v) = p.max_instances_per_user {
-        s.max_instances_per_user = v.clamp(1, 50);
-    }
-    if let Some(v) = p.max_instances_total {
-        s.max_instances_total = v.clamp(1, 100);
-    }
-    if let Some(v) = p.members_can_create {
-        s.members_can_create = v;
-    }
-    if let Some(v) = p.members_can_use_ai {
-        s.members_can_use_ai = v;
-    }
-    if let Some(v) = p.catalog_auto_refresh {
-        s.catalog_auto_refresh = v;
-    }
-    if let Some(v) = p.catalog_refresh_hours {
-        s.catalog_refresh_hours = v.clamp(1, 168);
-    }
-    if let Some(v) = p.catalog_ai_enrich {
-        s.catalog_ai_enrich = v;
-    }
-    save_lab_settings(&conn, &s).map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
     Ok(Json(PublicLabSettings::from(&s)))
 }
 
