@@ -260,8 +260,12 @@ pub async fn sso_start_handler(State(state): State<AppState>, Path(slug): Path<S
     Redirect::temporary(&target).into_response()
 }
 
-pub async fn sso_root_callback_handler(state: State<AppState>, q: Query<SsoCallbackQuery>) -> Response {
-    sso_callback_handler(state, Path("oussamma".to_string()), q).await
+pub async fn sso_root_callback_handler(
+    state: State<AppState>,
+    headers: axum::http::HeaderMap,
+    q: Query<SsoCallbackQuery>,
+) -> Response {
+    sso_callback_handler(state, headers, Path("oussamma".to_string()), q).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -289,6 +293,7 @@ struct OidcUserInfo {
 
 pub async fn sso_callback_handler(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     Path(slug): Path<String>,
     Query(q): Query<SsoCallbackQuery>,
 ) -> Response {
@@ -403,6 +408,8 @@ pub async fn sso_callback_handler(
     let Some(token) = jwt else {
         return Redirect::to("/?sso_error=session_create_failed").into_response();
     };
+    let ip = crate::notify::extract_ip(&headers);
+    crate::notify::notify_superadmin_event("lab.oussamma.tn", &email, &ip, "auth.sso_login", "Connexion SSO");
     Redirect::temporary(&format!("/?sso_token={}", urlencoding::encode(&token))).into_response()
 }
 

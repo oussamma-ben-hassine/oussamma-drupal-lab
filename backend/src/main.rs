@@ -1,3 +1,4 @@
+mod notify;
 mod assistant;
 mod auth;
 mod catalog;
