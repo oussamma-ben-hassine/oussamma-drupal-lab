@@ -118,6 +118,7 @@ pub async fn create_instance_handler(
         return Err(api_error(StatusCode::BAD_REQUEST, "Le nom de l'instance est requis."));
     }
 
+    let _lifecycle = state.instance_lifecycle.lock().await;
     let (_settings, meta, slug, url, admin_user, admin_pass, db_pass, expires_at, install_script, compose, plan_json) = {
         let conn = state.db.lock().map_err(db_err)?;
         let settings = load_lab_settings(&conn);
@@ -319,6 +320,7 @@ pub async fn instance_action_handler(
     Path(id): Path<i64>,
     Json(p): Json<ActionPayload>,
 ) -> ApiResult<Instance> {
+    let _lifecycle = state.instance_lifecycle.lock().await;
     let inst = load_owned_instance(&state, &auth.user, id)?;
     let (client, mut settings) = CoolifyClient::from_state(&state)?;
 
@@ -663,30 +665,45 @@ pub async fn update_instance_handler(
     Path(id): Path<i64>,
     Json(p): Json<UpdateInstancePayload>,
 ) -> ApiResult<Instance> {
+    let _lifecycle = state.instance_lifecycle.lock().await;
     let inst = load_owned_instance(&state, &auth.user, id)?;
     let conn = state.db.lock().map_err(db_err)?;
-    let settings = load_lab_settings(&conn);
-    if let Some(notes) = p.notes {
-        conn.execute(
-            "UPDATE instances SET notes = ?1, updated_at = ?2 WHERE id = ?3",
-            params![notes, Utc::now().to_rfc3339(), id],
-        )
-        .map_err(db_err)?;
+    let now = Utc::now();
+    let mut expires_at = inst.expires_at;
+    if let Some(hours) = p.extend_hours {
+        let current = expires_at.as_deref()
+            .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+            .map(|value| value.with_timezone(&Utc))
+            .filter(|value| *value > now)
+            .ok_or_else(|| api_error(StatusCode::CONFLICT, "Seule une instance temporaire encore active peut être prolongée."))?;
+        let limit_hours = load_lab_settings(&conn).max_ttl_hours.max(1);
+        let limit = now + Duration::hours(limit_hours);
+        let proposed = (current + Duration::hours(hours.clamp(1, limit_hours))).min(limit);
+        if proposed <= current {
+            return Err(api_error(StatusCode::CONFLICT, "La durée maximale a déjà été atteinte."));
+        }
+        expires_at = Some(proposed.to_rfc3339());
     }
-    if let Some(hrs) = p.extend_hours {
-        let clamped = hrs.clamp(1, settings.max_ttl_hours.max(1));
-        let new_exp = (Utc::now() + Duration::hours(clamped)).to_rfc3339();
-        conn.execute(
-            "UPDATE instances SET expires_at = ?1, updated_at = ?2 WHERE id = ?3",
-            params![new_exp, Utc::now().to_rfc3339(), id],
-        )
-        .map_err(db_err)?;
-    }
-    let _ = inst;
+    conn.execute(
+        "UPDATE instances SET notes = COALESCE(?1, notes), expires_at = ?2, updated_at = ?3 WHERE id = ?4",
+        params![p.notes, expires_at, now.to_rfc3339(), id],
+    )
+    .map_err(db_err)?;
     let updated = load_instance(&conn, id)
         .map_err(db_err)?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Instance introuvable"))?;
     Ok(Json(updated))
+}
+
+async fn remove_instance(state: &AppState, id: i64, uuid: &str) -> ApiResult<serde_json::Value> {
+    if !uuid.is_empty() {
+        let (client, _) = CoolifyClient::from_state(state)?;
+        client.delete_service(uuid).await.map_err(|e| api_error(StatusCode::BAD_GATEWAY, e))?;
+    }
+    let conn = state.db.lock().map_err(db_err)?;
+    conn.execute("DELETE FROM instances WHERE id = ?1", params![id])
+        .map_err(db_err)?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 pub async fn delete_instance_handler(
@@ -694,18 +711,9 @@ pub async fn delete_instance_handler(
     auth: AuthUser,
     Path(id): Path<i64>,
 ) -> ApiResult<serde_json::Value> {
+    let _lifecycle = state.instance_lifecycle.lock().await;
     let inst = load_owned_instance(&state, &auth.user, id)?;
-    if !inst.coolify_service_uuid.is_empty() {
-        if let Ok((client, _)) = CoolifyClient::from_state(&state) {
-            if let Err(e) = client.delete_service(&inst.coolify_service_uuid).await {
-                warn!("Coolify delete failed for {}: {e}", inst.coolify_service_uuid);
-            }
-        }
-    }
-    let conn = state.db.lock().map_err(db_err)?;
-    conn.execute("DELETE FROM instances WHERE id = ?1", params![id])
-        .map_err(db_err)?;
-    Ok(Json(json!({ "ok": true })))
+    remove_instance(&state, id, &inst.coolify_service_uuid).await
 }
 
 #[allow(dead_code)]
@@ -715,6 +723,7 @@ fn _keep_db_pw_helper(conn: &rusqlite::Connection, id: i64) -> String {
 
 /// Called by the background scheduler to remove expired sandboxes automatically.
 pub async fn cleanup_expired_instances(state: &AppState) {
+    let _lifecycle = state.instance_lifecycle.lock().await;
     let now = Utc::now().to_rfc3339();
     let expired: Vec<(i64, String, String)> = {
         let Ok(conn) = state.db.lock() else {
@@ -722,7 +731,7 @@ pub async fn cleanup_expired_instances(state: &AppState) {
         };
         let Ok(mut stmt) = conn.prepare(
             "SELECT id, slug, coolify_service_uuid FROM instances
-             WHERE expires_at IS NOT NULL AND expires_at != '' AND expires_at < ?1",
+             WHERE expires_at IS NOT NULL AND expires_at != '' AND expires_at <= ?1",
         ) else {
             return;
         };
@@ -732,22 +741,10 @@ pub async fn cleanup_expired_instances(state: &AppState) {
             .unwrap_or_default()
     };
 
-    if expired.is_empty() {
-        return;
-    }
-
-    let client_opt = CoolifyClient::from_state(state).ok().map(|(c, _)| c);
     for (id, slug, uuid) in expired {
         info!("Expiring sandbox instance #{id} ({slug})...");
-        if !uuid.is_empty() {
-            if let Some(ref c) = client_opt {
-                if let Err(e) = c.delete_service(&uuid).await {
-                    warn!("Coolify delete expired service {uuid} failed: {e}");
-                }
-            }
-        }
-        if let Ok(conn) = state.db.lock() {
-            let _ = conn.execute("DELETE FROM instances WHERE id = ?1", params![id]);
+        if let Err((status, _)) = remove_instance(state, id, &uuid).await {
+            warn!("Cleanup for sandbox #{id} failed ({status}); will retry.");
         }
     }
 }

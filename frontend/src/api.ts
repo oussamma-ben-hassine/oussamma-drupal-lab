@@ -84,6 +84,7 @@ export const api = {
     flavor?: string;
     distribution_slug?: string;
     core_major?: string;
+    core_version?: string;
     php_version?: string;
     database?: string;
     site_name?: string;

@@ -147,6 +147,7 @@ async fn main() {
         allow_dev_sandbox,
         http_client,
         cached_sync: Arc::new(RwLock::new((SyncedEcosystemConfig::default(), 0))),
+        instance_lifecycle: Arc::new(tokio::sync::Mutex::new(())),
         catalog_busy: Arc::new(tokio::sync::Mutex::new(())),
     };
 

@@ -20,6 +20,7 @@ interface Props {
     flavor?: string;
     distribution_slug?: string;
     core_major?: string;
+    core_version?: string;
     prompt?: string;
   }) => void;
   flash: (type: 'ok' | 'err', msg: string) => void;
@@ -335,7 +336,7 @@ export const CatalogView: React.FC<Props> = ({
                     onLaunchFromCatalog({
                       flavor: 'core',
                       core_major: r.version.split('.')[0],
-                      prompt: `Installer Drupal ${r.version} pour tester cette release`,
+                      core_version: r.version,
                     })
                   }
                 >
