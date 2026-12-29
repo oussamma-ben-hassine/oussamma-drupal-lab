@@ -377,7 +377,11 @@ fn deterministic_plan(p: &ResolvePlanPayload, meta: &CatalogMeta, dists: &[Distr
         branch
             .map(|b| b.php_recommended.clone())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "8.4".to_string())
+            .unwrap_or_else(|| match major {
+                "12" => "8.5",
+                "10" => "8.3",
+                _ => "8.4",
+            }.to_string())
     });
 
     InstallPlan {
@@ -430,8 +434,13 @@ pub async fn resolve_plan_handler(
         if eco.ai_config.enabled && guided_install {
             let sys = "Prépare le profil d’installation pour ce laboratoire Drupal. Respecte le paquet et la version sélectionnés. Pour Drupal Core, choisis uniquement standard ou minimal. Réponds en JSON avec profile et explanation. Pour une distribution, conserve son profil.";
             let user = json!({ "plan": plan, "demande": p.prompt }).to_string();
-            match call_synced_llm(&state.http_client, &eco.ai_config, sys, &user).await {
-                Ok(raw) => {
+            let response = tokio::time::timeout(
+                std::time::Duration::from_secs(20),
+                call_synced_llm(&state.http_client, &eco.ai_config, sys, &user),
+            )
+            .await;
+            match response {
+                Ok(Ok(raw)) => {
                     if let Some(result) = extract_json(&raw) {
                         if plan.flavor == "core" {
                             if let Some(profile @ ("standard" | "minimal")) = result["profile"].as_str() {
@@ -447,7 +456,7 @@ pub async fn resolve_plan_handler(
                         plan.warnings.push("Réponse IA inexploitable. Plan standard utilisé.".to_string());
                     }
                 }
-                Err(_) => plan.warnings.push("Résolution IA indisponible. Plan standard utilisé.".to_string()),
+                _ => plan.warnings.push("Résolution IA indisponible. Plan standard utilisé.".to_string()),
             }
         } else if eco.ai_config.enabled {
             let sys = "Tu es un architecte Drupal & DevOps Docker. L'utilisateur décrit un environnement Drupal à déployer dans un conteneur `drupal:<tag>-apache` sur Coolify. Tu résous EXACTEMENT la façon de l'installer (paquet Composer, contrainte de version, PHP, DB, profil, modules contrib Composer, recipes, pré-commandes et commandes Drush) en tenant compte des versions et distributions du catalogue. Réponds UNIQUEMENT en JSON valide.";
