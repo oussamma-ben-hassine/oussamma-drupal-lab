@@ -182,7 +182,8 @@ WEBROOT="web"
 if [ ! -x "$APP_DIR/vendor/bin/drush" ]; then
   {pin_core}
   echo "[drupal-lab] Installation de Drush..."
-  composer require drush/drush --no-interaction
+  # Drush 15 replaced the drush executable used by this bootstrap.
+  composer require 'drush/drush:<15' --no-interaction
 fi
 
 if [ ! -f "$APP_DIR/.lab-installed" ]; then
