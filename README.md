@@ -14,6 +14,12 @@ Plateforme standalone de sandboxes Drupal Docker à la demande sur **Coolify**, 
   - Résolution IA du plan d'installation (paquet Composer, PHP, base de données, profil, modules, recipes, commandes Drush) + génération `docker-compose.yml`.
   - Assistant IA technique & aide-mémoire commandes système / Drush / Composer, avec exécution directe dans les conteneurs via Coolify.
 
+## Lancer un test
+
+Dans **Instances → Nouvelle instance**, choisissez une branche Drupal ou une release précise dans le catalogue, puis cliquez sur **Lancer sur Coolify**. Le backend sollicite le LLM configuré pour préparer l’installation. Si le LLM est indisponible, le plan standard prend le relais. Une release choisie dans le catalogue est conservée dans les dépendances Composer.
+
+Quand l’installation est prête, la fiche de l’instance affiche l’URL et les identifiants Drupal. La durée initiale est de 48 heures par défaut. **Prolonger +48h** ajoute du temps à l’échéance actuelle, dans la limite configurée par le Super-Admin. Le serveur demande à Coolify de supprimer les ressources et volumes expirés lors de son contrôle chaque minute. Si Coolify retourne une erreur, la fiche est conservée pour la prochaine tentative.
+
 ## Déploiement sur Coolify (`lab.oussamma.tn`)
 
 1. Ajoutez un enregistrement DNS wildcard `*.lab.oussamma.tn` pointant vers votre VPS (en plus de `lab.oussamma.tn`).

@@ -61,16 +61,22 @@ fn hours_since(iso_opt: Option<&str>) -> Option<i64> {
 }
 
 fn spawn_background_jobs(state: AppState) {
+    let cleanup_state = state.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(12)).await;
+        let mut interval = tokio::time::interval(Duration::from_secs(60));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            instances::cleanup_expired_instances(&cleanup_state).await;
+        }
+    });
+
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(12)).await;
         let mut interval = tokio::time::interval(Duration::from_secs(900));
         loop {
             interval.tick().await;
-
-            // 1. Auto-delete expired sandboxes (both locally & on Coolify)
-            instances::cleanup_expired_instances(&state).await;
-
-            // 2. Periodic catalog refresh (drupal.org + Packagist + Docker Hub + AI)
             let (should_refresh, ai_enrich) = {
                 let Ok(conn) = state.db.lock() else {
                     continue;
@@ -147,6 +153,7 @@ async fn main() {
         allow_dev_sandbox,
         http_client,
         cached_sync: Arc::new(RwLock::new((SyncedEcosystemConfig::default(), 0))),
+        instance_lifecycle: Arc::new(tokio::sync::Mutex::new(())),
         catalog_busy: Arc::new(tokio::sync::Mutex::new(())),
     };
 

@@ -19,6 +19,7 @@ pub struct AppState {
     pub allow_dev_sandbox: bool,
     pub http_client: reqwest::Client,
     pub cached_sync: Arc<RwLock<(SyncedEcosystemConfig, i64)>>,
+    pub instance_lifecycle: Arc<tokio::sync::Mutex<()>>,
     pub catalog_busy: Arc<tokio::sync::Mutex<()>>,
 }
 

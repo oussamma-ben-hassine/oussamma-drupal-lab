@@ -30,7 +30,7 @@ interface Props {
   aiStatus: AiStatus | null;
   catalog: CatalogResponse | null;
   instances: Instance[];
-  prefill: { flavor?: string; distribution_slug?: string; core_major?: string; prompt?: string } | null;
+  prefill: { flavor?: string; distribution_slug?: string; core_major?: string; core_version?: string; prompt?: string } | null;
   onClearPrefill: () => void;
   onReload: () => Promise<void>;
   flash: (type: 'ok' | 'err', msg: string) => void;
@@ -79,8 +79,12 @@ export const InstancesView: React.FC<Props> = ({
   const [prompt, setPrompt] = useState('');
   const [flavor, setFlavor] = useState<'core' | 'distribution'>('core');
   const [coreMajor, setCoreMajor] = useState('11');
+  const [coreVersion, setCoreVersion] = useState('');
+  const coreReleases = (catalog?.releases || []).filter((release) =>
+    release.version.startsWith(`${coreMajor}.`)
+  );
   const [distSlug, setDistSlug] = useState('drupal-cms');
-  const [phpVersion, setPhpVersion] = useState('8.4');
+  const [phpVersion, setPhpVersion] = useState('');
   const [database, setDatabase] = useState('mariadb');
   const [ttlHours, setTtlHours] = useState(48);
   const [adminUser, setAdminUser] = useState('admin');
@@ -150,26 +154,38 @@ export const InstancesView: React.FC<Props> = ({
       if (prefill.core_major) setCoreMajor(prefill.core_major);
       setName(`drupal-${prefill.core_major || '11'}`);
     }
-    if (prefill.prompt) setPrompt(prefill.prompt);
+    setCoreVersion(prefill.core_version || '');
+    setPrompt(prefill.prompt || '');
+    setPhpVersion('');
     onClearPrefill();
   }, [prefill, onClearPrefill]);
 
-  const handleResolvePlan = async (customPrompt?: string) => {
+  const planRequest = (siteName: string) => ({
+    prompt,
+    flavor,
+    distribution_slug: flavor === 'distribution' ? distSlug : undefined,
+    core_major: flavor === 'core' ? coreMajor : undefined,
+    core_version: flavor === 'core' ? coreVersion || undefined : undefined,
+    php_version: phpVersion || undefined,
+    database,
+    site_name: siteName,
+  });
+
+  // Reuse a preview only while all the inputs match.
+  const [previewKey, setPreviewKey] = useState('');
+  const effectiveName =
+    name.trim() ||
+    (flavor === 'distribution' ? distSlug || 'drupal-dist' : `drupal-${coreVersion || coreMajor}`);
+  const request = planRequest(effectiveName);
+  const requestKey = JSON.stringify(request);
+
+  const handleResolvePlan = async () => {
     setResolving(true);
     try {
-      const res = await api.resolvePlan({
-        prompt: customPrompt ?? prompt,
-        flavor,
-        distribution_slug: flavor === 'distribution' ? distSlug : '',
-        core_major: flavor === 'core' ? coreMajor : undefined,
-        php_version: phpVersion,
-        database,
-        site_name: name || 'Drupal Lab',
-      });
+      const res = await api.resolvePlan(request);
+      setPreviewKey(requestKey);
       setPlan(res.plan);
       setPreviewCompose(res.compose);
-      if (res.plan.php_version) setPhpVersion(res.plan.php_version);
-      if (res.plan.database) setDatabase(res.plan.database);
       flash('ok', res.plan.ai_resolved ? 'Plan résolu par l’IA.' : 'Plan d’installation prêt.');
     } catch (e) {
       flash('err', e instanceof Error ? e.message : 'Erreur résolution');
@@ -180,24 +196,11 @@ export const InstancesView: React.FC<Props> = ({
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    const effectiveName =
-      name.trim() ||
-      (flavor === 'distribution' ? distSlug || 'drupal-dist' : `drupal-${coreMajor}`);
     setCreating(true);
     try {
-      let finalPlan = plan;
-      if (!finalPlan.explanation) {
-        const resolved = await api.resolvePlan({
-          prompt,
-          flavor,
-          distribution_slug: flavor === 'distribution' ? distSlug : '',
-          core_major: flavor === 'core' ? coreMajor : undefined,
-          php_version: phpVersion,
-          database,
-          site_name: effectiveName,
-        });
-        finalPlan = resolved.plan;
-      }
+      const finalPlan = plan.explanation && previewKey === requestKey
+        ? plan
+        : (await api.resolvePlan(request)).plan;
       const created = await api.createInstance({
         name: effectiveName,
         plan: finalPlan,
@@ -217,8 +220,8 @@ export const InstancesView: React.FC<Props> = ({
       flash(
         created.last_error ? 'err' : 'ok',
         created.last_error
-          ? `Instance créée en brouillon (${created.last_error})`
-          : `Instance ${created.slug} lancée sur Coolify !`
+          ? created.last_error
+          : deployNow ? `Instance ${created.slug} lancée sur Coolify.` : 'Brouillon enregistré.'
       );
     } catch (err) {
       flash('err', err instanceof Error ? err.message : 'Erreur création');
@@ -317,7 +320,9 @@ export const InstancesView: React.FC<Props> = ({
       });
       setSelected(updated);
       await onReload();
-      flash('ok', extendHours ? `TTL prolongé de ${extendHours}h.` : 'Notes enregistrées.');
+      flash('ok', extendHours && updated.expires_at
+        ? `Nouvelle échéance : ${new Date(updated.expires_at).toLocaleString('fr-FR')}.`
+        : 'Notes enregistrées.');
     } catch (e) {
       flash('err', e instanceof Error ? e.message : 'Erreur sauvegarde');
     }
@@ -370,10 +375,14 @@ export const InstancesView: React.FC<Props> = ({
               )}
             </div>
             <label className="field">
-              Décrivez ce que vous voulez tester (versions, modules, recipes, contraintes)
+              {flavor === 'core' && coreVersion
+                ? 'Préférence de profil (facultatif)'
+                : 'Décrivez ce que vous voulez tester (facultatif)'}
               <textarea
                 rows={2}
-                placeholder="Ex: Drupal 11 avec Webform, Paragraphs et thème admin Gin sur PostgreSQL, ou Drupal CMS avec recipe SEO..."
+                placeholder={flavor === 'core' && coreVersion
+                  ? 'Un site minimal ou une installation standard'
+                  : 'Ex. Drupal 11 avec Webform sur PostgreSQL'}
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
               />
@@ -382,14 +391,14 @@ export const InstancesView: React.FC<Props> = ({
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
-                disabled={resolving}
+                disabled={resolving || creating}
                 onClick={() => handleResolvePlan()}
               >
                 {resolving ? <Loader2 size={14} className="spin" /> : <Sparkles size={14} />}
                 Résoudre la méthode d’installation
               </button>
               <span className="muted">
-                L’IA choisit le paquet Composer, PHP, DB, modules, recipes et commandes Drush.
+                À la création, le backend sollicite l’IA configurée pour préparer l’installation.
               </span>
             </div>
           </div>
@@ -419,7 +428,10 @@ export const InstancesView: React.FC<Props> = ({
             {flavor === 'core' ? (
               <label className="field">
                 Branche Core
-                <select value={coreMajor} onChange={(e) => setCoreMajor(e.target.value)}>
+                <select value={coreMajor} onChange={(e) => {
+                  setCoreMajor(e.target.value);
+                  setCoreVersion('');
+                }}>
                   {(catalog?.branches.length
                     ? catalog.branches
                     : [
@@ -447,9 +459,25 @@ export const InstancesView: React.FC<Props> = ({
               </label>
             )}
 
+            {flavor === 'core' && (
+              <label className="field">
+                Version Drupal
+                <select value={coreVersion} onChange={(e) => setCoreVersion(e.target.value)}>
+                  <option value="">Dernière version compatible de la branche</option>
+                  {coreVersion && !coreReleases.some((release) => release.version === coreVersion) && (
+                    <option value={coreVersion}>{coreVersion}</option>
+                  )}
+                  {coreReleases.map((release) => (
+                    <option key={release.version} value={release.version}>{release.version}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+
             <label className="field">
               PHP (conteneur Apache)
               <select value={phpVersion} onChange={(e) => setPhpVersion(e.target.value)}>
+                <option value="">Automatique</option>
                 <option value="8.5">PHP 8.5</option>
                 <option value="8.4">PHP 8.4</option>
                 <option value="8.3">PHP 8.3</option>
@@ -497,7 +525,7 @@ export const InstancesView: React.FC<Props> = ({
             </label>
           </div>
 
-          {plan.explanation && (
+          {plan.explanation && previewKey === requestKey && (
             <div className="card-elevated stack">
               <div className="row" style={{ justifyContent: 'space-between' }}>
                 <strong>Plan d’installation résolu</strong>
@@ -546,7 +574,7 @@ export const InstancesView: React.FC<Props> = ({
               />
               Déployer immédiatement sur Coolify
             </label>
-            <button type="submit" className="btn btn-primary" disabled={creating}>
+            <button type="submit" className="btn btn-primary" disabled={creating || resolving}>
               {creating ? <Loader2 size={15} className="spin" /> : <Play size={15} />}
               {deployNow ? 'Lancer sur Coolify' : 'Enregistrer en brouillon'}
             </button>
@@ -787,11 +815,17 @@ export const InstancesView: React.FC<Props> = ({
                     >
                       <RotateCcw size={13} /> Redémarrer
                     </button>
-                    <button className="btn btn-sm" onClick={() => saveNotes(48)}>
-                      <Clock size={13} /> Prolonger +48h
-                    </button>
+                    {selected.expires_at && (
+                      <button className="btn btn-sm" onClick={() => saveNotes(48)}>
+                        <Clock size={13} /> Prolonger +48h
+                      </button>
+                    )}
                   </div>
                 </div>
+
+                {selected.plan.warnings.length > 0 && (
+                  <p className="muted">{selected.plan.warnings.join(' · ')}</p>
+                )}
 
                 <label className="field">
                   Journal de veille (notes sur ce test)

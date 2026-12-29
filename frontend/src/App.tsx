@@ -49,6 +49,7 @@ export default function App() {
     flavor?: string;
     distribution_slug?: string;
     core_major?: string;
+    core_version?: string;
     prompt?: string;
   } | null>(null);
 

@@ -66,6 +66,19 @@ pub fn build_install_script(
     } else {
         format!("{pkg}:{}", plan.composer_constraint.trim())
     };
+    let version = &plan.composer_constraint;
+    let (create_flags, pin_core) = if pkg == "drupal/recommended-project"
+        && version.starts_with(|c: char| c.is_ascii_digit())
+        && version.split('.').count() == 3
+        && version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+    {
+        (" --no-install", format!("composer require --no-update --no-interaction {} {} {}",
+            sh_quote(&format!("drupal/core-recommended:{version}")),
+            sh_quote(&format!("drupal/core-composer-scaffold:{version}")),
+            sh_quote(&format!("drupal/core-project-message:{version}"))))
+    } else {
+        ("", String::new())
+    };
     let profile = if plan.profile.trim().is_empty() {
         "standard".to_string()
     } else {
@@ -91,7 +104,15 @@ pub fn build_install_script(
     let db_url = match plan.database.as_str() {
         "mariadb" => format!("mysql://drupal:{db_pass}@db:3306/drupal"),
         "postgres" => format!("pgsql://drupal:{db_pass}@db:5432/drupal"),
-        _ => "sqlite://sites/default/files/.ht.sqlite".to_string(),
+        _ => "sqlite://localhost//var/www/drupal/.lab-db/drupal.sqlite?module=sqlite".to_string(),
+    };
+
+    let (db_directory, db_permissions) = match plan.database.as_str() {
+        "mariadb" | "postgres" => ("", ""),
+        _ => (
+            r#"mkdir -p "$APP_DIR/.lab-db""#,
+            r#"chown -R www-data:www-data "$APP_DIR/.lab-db""#,
+        ),
     };
 
     let req_pkgs = plan
@@ -158,8 +179,8 @@ APP_DIR="/var/www/drupal"
 mkdir -p "$APP_DIR"
 
 if [ ! -f "$APP_DIR/composer.json" ]; then
-  echo "[drupal-lab] Création du projet Composer : {pkg_arg}"
-  composer create-project {pkg_arg_q} "$APP_DIR" --no-interaction
+  echo {pkg_message}
+  composer create-project {pkg_arg_q} "$APP_DIR" --no-interaction{create_flags}
 fi
 
 cd "$APP_DIR"
@@ -167,15 +188,18 @@ WEBROOT="web"
 [ -d "$APP_DIR/docroot" ] && [ ! -d "$APP_DIR/web" ] && WEBROOT="docroot"
 
 if [ ! -x "$APP_DIR/vendor/bin/drush" ]; then
+  {pin_core}
   echo "[drupal-lab] Installation de Drush..."
-  composer require drush/drush --no-interaction
+  # Drush 15 replaced the drush executable used by this bootstrap.
+  composer require 'drush/drush:<15' --no-interaction
 fi
 
 if [ ! -f "$APP_DIR/.lab-installed" ]; then
   {extra_require}
   {pre_cmds}
   {db_wait}
-  echo "[drupal-lab] Installation du site Drupal (profil: {profile})..."
+  {db_directory}
+  echo {profile_message}
   vendor/bin/drush site:install {profile_q} \
     --db-url={db_url_q} \
     --site-name={site_name_q} \
@@ -193,6 +217,7 @@ fi
 
 mkdir -p "$APP_DIR/$WEBROOT/sites/default/files"
 chown -R www-data:www-data "$APP_DIR/$WEBROOT/sites/default/files"
+{db_permissions}
 if [ -f "$APP_DIR/$WEBROOT/sites/default/settings.php" ]; then
   chown www-data:www-data "$APP_DIR/$WEBROOT/sites/default/settings.php"
 fi
@@ -204,12 +229,13 @@ a2enconf servername >/dev/null 2>&1 || true
 
 exec apache2-foreground
 "#,
-        pkg_arg = pkg_arg,
+        pkg_message = sh_quote(&format!("[drupal-lab] Création du projet Composer : {pkg_arg}")),
         pkg_arg_q = sh_quote(&pkg_arg),
+        pin_core = pin_core,
         extra_require = extra_require,
         pre_cmds = pre_cmds,
         db_wait = db_wait,
-        profile = profile,
+        profile_message = sh_quote(&format!("[drupal-lab] Installation du site Drupal (profil: {profile})...")),
         profile_q = sh_quote(&profile),
         db_url_q = sh_quote(&db_url),
         site_name_q = sh_quote(&site_name),
@@ -299,6 +325,8 @@ pub struct ResolvePlanPayload {
     #[serde(default)]
     pub core_major: Option<String>,
     #[serde(default)]
+    pub core_version: Option<String>,
+    #[serde(default)]
     pub php_version: Option<String>,
     #[serde(default)]
     pub database: Option<String>,
@@ -355,17 +383,22 @@ fn deterministic_plan(p: &ResolvePlanPayload, meta: &CatalogMeta, dists: &[Distr
 
     let major = p.core_major.as_deref().unwrap_or("11");
     let branch = meta.branches.iter().find(|b| b.major == major);
+    let constraint = p.core_version.clone().unwrap_or_else(|| format!("^{major}"));
     let php = p.php_version.clone().unwrap_or_else(|| {
         branch
             .map(|b| b.php_recommended.clone())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "8.4".to_string())
+            .unwrap_or_else(|| match major {
+                "12" => "8.5",
+                "10" => "8.3",
+                _ => "8.4",
+            }.to_string())
     });
 
     InstallPlan {
         flavor: "core".to_string(),
         composer_package: "drupal/recommended-project".to_string(),
-        composer_constraint: format!("^{major}"),
+        composer_constraint: constraint.clone(),
         php_version: php,
         database: p.database.clone().unwrap_or_else(|| "mariadb".to_string()),
         profile: "standard".to_string(),
@@ -375,7 +408,7 @@ fn deterministic_plan(p: &ResolvePlanPayload, meta: &CatalogMeta, dists: &[Distr
             .unwrap_or_else(|| format!("Drupal {major} Lab")),
         locale: p.locale.clone().unwrap_or_else(|| "fr".to_string()),
         explanation: format!(
-            "Installation standard Drupal {major} via drupal/recommended-project:^{major}."
+            "Installation standard via drupal/recommended-project:{constraint}."
         ),
         ..Default::default()
     }
@@ -395,12 +428,48 @@ pub async fn resolve_plan_handler(
         )
     };
 
+    if let Some(version) = &p.core_version {
+        let in_catalog = meta.releases.iter().any(|r| r.version == *version);
+        let matches_branch = version.split('.').next() == p.core_major.as_deref();
+        if !in_catalog || !matches_branch || p.flavor.as_deref() != Some("core") {
+            return Err(api_error(StatusCode::BAD_REQUEST, "Version Drupal absente de la branche sélectionnée."));
+        }
+    }
+
     let mut plan = deterministic_plan(&p, &meta, &dists);
-    let use_ai = !p.prompt.trim().is_empty() && (auth.user.is_superadmin || members_ai);
+    let use_ai = auth.user.is_superadmin || members_ai;
+    let guided_install = p.prompt.trim().is_empty() || p.core_version.is_some();
 
     if use_ai {
         let eco = resolve_ecosystem_config(&state, false).await;
-        if eco.ai_config.enabled {
+        if eco.ai_config.enabled && guided_install {
+            let sys = "Prépare le profil d’installation pour ce laboratoire Drupal. Respecte le paquet et la version sélectionnés. Pour Drupal Core, choisis uniquement standard ou minimal. Réponds en JSON avec profile et explanation. Pour une distribution, conserve son profil.";
+            let user = json!({ "plan": plan, "demande": p.prompt }).to_string();
+            let response = tokio::time::timeout(
+                std::time::Duration::from_secs(20),
+                call_synced_llm(&state.http_client, &eco.ai_config, sys, &user),
+            )
+            .await;
+            match response {
+                Ok(Ok(raw)) => {
+                    if let Some(result) = extract_json(&raw) {
+                        if plan.flavor == "core" {
+                            if let Some(profile @ ("standard" | "minimal")) = result["profile"].as_str() {
+                                plan.profile = profile.to_owned();
+                            }
+                        }
+                        if let Some(explanation) = result["explanation"].as_str().filter(|s| !s.trim().is_empty()) {
+                            plan.explanation = explanation.to_owned();
+                            plan.ai_resolved = true;
+                        }
+                    }
+                    if !plan.ai_resolved {
+                        plan.warnings.push("Réponse IA inexploitable. Plan standard utilisé.".to_string());
+                    }
+                }
+                _ => plan.warnings.push("Résolution IA indisponible. Plan standard utilisé.".to_string()),
+            }
+        } else if eco.ai_config.enabled {
             let sys = "Tu es un architecte Drupal & DevOps Docker. L'utilisateur décrit un environnement Drupal à déployer dans un conteneur `drupal:<tag>-apache` sur Coolify. Tu résous EXACTEMENT la façon de l'installer (paquet Composer, contrainte de version, PHP, DB, profil, modules contrib Composer, recipes, pré-commandes et commandes Drush) en tenant compte des versions et distributions du catalogue. Réponds UNIQUEMENT en JSON valide.";
             let catalog_ctx = json!({
                 "branches": meta.branches,
@@ -483,7 +552,7 @@ pub async fn resolve_plan_handler(
                     plan.warnings.push(format!("Résolution IA indisponible ({e}) — plan standard utilisé."));
                 }
             }
-        } else if !p.prompt.trim().is_empty() {
+        } else {
             plan.warnings.push("LLM désactivé dans le Backoffice oussamma.tn — plan standard utilisé.".to_string());
         }
     }
@@ -498,9 +567,4 @@ pub async fn resolve_plan_handler(
         "install_script": script,
         "compose": compose,
     })))
-}
-
-#[allow(dead_code)]
-fn _unused_api_err_check() -> (StatusCode, Json<serde_json::Value>) {
-    api_error(StatusCode::OK, "")
 }
