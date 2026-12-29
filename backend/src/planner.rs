@@ -104,7 +104,15 @@ pub fn build_install_script(
     let db_url = match plan.database.as_str() {
         "mariadb" => format!("mysql://drupal:{db_pass}@db:3306/drupal"),
         "postgres" => format!("pgsql://drupal:{db_pass}@db:5432/drupal"),
-        _ => "sqlite://sites/default/files/.ht.sqlite".to_string(),
+        _ => "sqlite://localhost//var/www/drupal/.lab-db/drupal.sqlite?module=sqlite".to_string(),
+    };
+
+    let (db_directory, db_permissions) = match plan.database.as_str() {
+        "mariadb" | "postgres" => ("", ""),
+        _ => (
+            r#"mkdir -p "$APP_DIR/.lab-db""#,
+            r#"chown -R www-data:www-data "$APP_DIR/.lab-db""#,
+        ),
     };
 
     let req_pkgs = plan
@@ -190,6 +198,7 @@ if [ ! -f "$APP_DIR/.lab-installed" ]; then
   {extra_require}
   {pre_cmds}
   {db_wait}
+  {db_directory}
   echo {profile_message}
   vendor/bin/drush site:install {profile_q} \
     --db-url={db_url_q} \
@@ -208,6 +217,7 @@ fi
 
 mkdir -p "$APP_DIR/$WEBROOT/sites/default/files"
 chown -R www-data:www-data "$APP_DIR/$WEBROOT/sites/default/files"
+{db_permissions}
 if [ -f "$APP_DIR/$WEBROOT/sites/default/settings.php" ]; then
   chown www-data:www-data "$APP_DIR/$WEBROOT/sites/default/settings.php"
 fi
